@@ -304,12 +304,17 @@ public class LibInjectionHTML5 {
      */
     private static int h5_state_before_attribute_name(H5State hs) {
         int ch = h5_skip_white(hs);
+        // a slash that does not close the tag is skipped
+        while (ch == CHAR_SLASH) {
+            hs.pos += 1;
+            if (hs.pos < hs.len && hs.s.charAt(hs.pos) == CHAR_GT) {
+                return h5_state_self_closing_start_tag(hs);
+            }
+            ch = h5_skip_white(hs);
+        }
         switch (ch) {
             case CHAR_EOF:
                 return 0;
-            case CHAR_SLASH:
-                hs.pos += 1;
-                return h5_state_self_closing_start_tag(hs);
             case CHAR_GT:
                 hs.state = LibInjectionHTML5::h5_state_data;
                 hs.token_start_pos = hs.pos;
