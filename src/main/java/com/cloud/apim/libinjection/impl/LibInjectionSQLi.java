@@ -1,5 +1,7 @@
 package com.cloud.apim.libinjection.impl;
 
+import com.cloud.apim.libinjection.InjectionResult;
+
 /**
  * SQL injection detection implementation.
  * <p>
@@ -74,14 +76,14 @@ public class LibInjectionSQLi {
     }
 
     /**
-     * Converts a fingerprint char array to a String, excluding null characters.
+     * Converts a null-terminated char array (fingerprint, token value) to a String.
      * This is more efficient than new String(fp).replace("\0", "") which creates two String objects.
      */
-    private static String fingerprintToString(char[] fp) {
+    private static String cstring(char[] fp) {
         int len = 0;
         for (char c : fp) {
             if (c != '\0') len++;
-            else break; // Fingerprints are null-terminated, so we can stop at first null
+            else break;
         }
         if (len == 0) return "";
         return new String(fp, 0, len);
@@ -122,12 +124,20 @@ public class LibInjectionSQLi {
         return -1;
     }
 
+    /**
+     * Same as strchr(chars, ch) != NULL in C, which also matches the
+     * terminating null of the string.
+     */
+    private static boolean strchr(String chars, char ch) {
+        return ch == CHAR_NULL || chars.indexOf(ch) != -1;
+    }
+
     private static int strlenspn(String s, int offset, int len, String accept) {
         for (int i = 0; i < len; i++) {
             if (offset + i >= s.length()) {
                 return i;
             }
-            if (accept.indexOf(s.charAt(offset + i)) == -1) {
+            if (!strchr(accept, s.charAt(offset + i))) {
                 return i;
             }
         }
@@ -139,7 +149,7 @@ public class LibInjectionSQLi {
             if (offset + i >= s.length()) {
                 return i;
             }
-            if (reject.indexOf(s.charAt(offset + i)) != -1) {
+            if (strchr(reject, s.charAt(offset + i))) {
                 return i;
             }
         }
@@ -149,6 +159,14 @@ public class LibInjectionSQLi {
     private static boolean char_is_white(char ch) {
         return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\u000B' ||
                ch == '\f' || ch == '\r' || ch == '\u00A0' || ch == '\0';
+    }
+
+    /**
+     * Characters handled by parse_white in the char_parse_map of the C version:
+     * all the control characters, not only the ones of char_is_white.
+     */
+    private static boolean is_parse_white(char ch) {
+        return ch <= 32 || ch == 127 || ch == '\u00A0';
     }
 
     private static int cstrcasecmp(String a, String b, int n) {
@@ -164,7 +182,7 @@ public class LibInjectionSQLi {
             if (ca != cb) {
                 return ca - cb;
             } else if (ca == '\0') {
-                return 0;
+                return -1;
             }
         }
         return (a.length() <= n) ? 0 : 1;
@@ -198,9 +216,15 @@ public class LibInjectionSQLi {
         return bsearch_keyword_type(key, len, SqliKeywords.SQL_KEYWORDS);
     }
 
-    public static boolean libinjection_is_sqli(String input) {
+    /**
+     * Checks if the input is SQLi.
+     *
+     * @param input the input string to analyze
+     * @return the detection result
+     */
+    public static InjectionResult libinjection_is_sqli(String input) {
         if (input == null || input.length() == 0) {
-            return false;
+            return InjectionResult.FALSE;
         }
 
         SqliState sql_state = new SqliState();
@@ -216,13 +240,13 @@ public class LibInjectionSQLi {
      */
     public static SqliResult libinjection_sqli(String input) {
         if (input == null || input.length() == 0) {
-            return new SqliResult(false, "");
+            return new SqliResult(InjectionResult.FALSE, "");
         }
 
         SqliState sql_state = new SqliState();
         libinjection_sqli_init(sql_state, input, input.length(), 0);
-        boolean result = libinjection_is_sqli(sql_state);
-        String fingerprint = fingerprintToString(sql_state.fingerprint);
+        InjectionResult result = libinjection_is_sqli(sql_state);
+        String fingerprint = cstring(sql_state.fingerprint);
         return new SqliResult(result, fingerprint);
     }
 
@@ -261,11 +285,15 @@ public class LibInjectionSQLi {
      * Result of SQLi detection containing the detection result and fingerprint.
      */
     public static class SqliResult {
+        /** The detection result. */
+        public final InjectionResult result;
+        /** Fail-safe reading of the result, see {@link InjectionResult#isSuspicious()}. */
         public final boolean isSqli;
         public final String fingerprint;
 
-        public SqliResult(boolean isSqli, String fingerprint) {
-            this.isSqli = isSqli;
+        public SqliResult(InjectionResult result, String fingerprint) {
+            this.result = result;
+            this.isSqli = result.isSuspicious();
             this.fingerprint = fingerprint;
         }
     }
@@ -295,21 +323,21 @@ public class LibInjectionSQLi {
         }
     }
 
-    private static boolean libinjection_is_sqli(SqliState sql_state) {
+    private static InjectionResult libinjection_is_sqli(SqliState sql_state) {
         String s = sql_state.s;
         int slen = sql_state.slen;
 
         if (slen == 0) {
-            return false;
+            return InjectionResult.FALSE;
         }
 
         libinjection_sqli_fingerprint(sql_state, FLAG_QUOTE_NONE | FLAG_SQL_ANSI);
         if (libinjection_sqli_check_fingerprint(sql_state)) {
-            return true;
+            return InjectionResult.TRUE;
         } else if (reparse_as_mysql(sql_state)) {
             libinjection_sqli_fingerprint(sql_state, FLAG_QUOTE_NONE | FLAG_SQL_MYSQL);
             if (libinjection_sqli_check_fingerprint(sql_state)) {
-                return true;
+                return InjectionResult.TRUE;
             }
         }
 
@@ -330,11 +358,11 @@ public class LibInjectionSQLi {
         if (hasSingleQuote) {
             libinjection_sqli_fingerprint(sql_state, FLAG_QUOTE_SINGLE | FLAG_SQL_ANSI);
             if (libinjection_sqli_check_fingerprint(sql_state)) {
-                return true;
+                return InjectionResult.TRUE;
             } else if (reparse_as_mysql(sql_state)) {
                 libinjection_sqli_fingerprint(sql_state, FLAG_QUOTE_SINGLE | FLAG_SQL_MYSQL);
                 if (libinjection_sqli_check_fingerprint(sql_state)) {
-                    return true;
+                    return InjectionResult.TRUE;
                 }
             }
         }
@@ -342,11 +370,11 @@ public class LibInjectionSQLi {
         if (hasDoubleQuote) {
             libinjection_sqli_fingerprint(sql_state, FLAG_QUOTE_DOUBLE | FLAG_SQL_MYSQL);
             if (libinjection_sqli_check_fingerprint(sql_state)) {
-                return true;
+                return InjectionResult.TRUE;
             }
         }
 
-        return false;
+        return InjectionResult.FALSE;
     }
 
     private static boolean reparse_as_mysql(SqliState sql_state) {
@@ -401,7 +429,7 @@ public class LibInjectionSQLi {
 
     private static boolean libinjection_sqli_blacklist(SqliState sql_state) {
         char[] fp2 = new char[8];
-        String fpStr = fingerprintToString(sql_state.fingerprint);
+        String fpStr = cstring(sql_state.fingerprint);
         int len = fpStr.length();
 
         if (len < 1) {
@@ -423,7 +451,7 @@ public class LibInjectionSQLi {
     }
 
     private static boolean libinjection_sqli_not_whitelist(SqliState sql_state) {
-        String fpStr = fingerprintToString(sql_state.fingerprint);
+        String fpStr = cstring(sql_state.fingerprint);
         int tlen = fpStr.length();
 
         if (tlen > 1 && sql_state.fingerprint[tlen - 1] == TYPE_COMMENT) {
@@ -461,7 +489,8 @@ public class LibInjectionSQLi {
                     }
                     if (sql_state.tokenvec[0].len < sql_state.slen) {
                         char ch = sql_state.s.charAt(sql_state.tokenvec[0].len);
-                        if (ch <= 32) {
+                        // char is signed in the C version, so it includes non-ASCII chars
+                        if (ch <= 32 || ch > 127) {
                             return true;
                         }
                         if (ch == '/' && sql_state.tokenvec[0].len + 1 < sql_state.slen &&
@@ -697,24 +726,27 @@ public class LibInjectionSQLi {
                     sf.tokenvec[left].type = TYPE_FUNCTION;
                     continue;
                 }
-            } else if (sf.tokenvec[left].type == TYPE_KEYWORD) {
-                String val = new String(sf.tokenvec[left].val, 0, sf.tokenvec[left].len);
-                if (cstrcasecmp("IN", val, sf.tokenvec[left].len) == 0 ||
-                    cstrcasecmp("NOT IN", val, sf.tokenvec[left].len) == 0) {
-                    if (sf.tokenvec[left + 1].type == TYPE_LEFTPARENS) {
-                        sf.tokenvec[left].type = TYPE_OPERATOR;
-                    } else {
-                        sf.tokenvec[left].type = TYPE_BAREWORD;
-                    }
-                    continue;
+            } else if (sf.tokenvec[left].type == TYPE_KEYWORD &&
+                       (st_is_word(sf.tokenvec[left], "IN") ||
+                        st_is_word(sf.tokenvec[left], "NOT IN"))) {
+                if (sf.tokenvec[left + 1].type == TYPE_LEFTPARENS) {
+                    sf.tokenvec[left].type = TYPE_OPERATOR;
+                } else {
+                    sf.tokenvec[left].type = TYPE_BAREWORD;
                 }
-            } else if (sf.tokenvec[left].type == TYPE_OPERATOR) {
-                String val = new String(sf.tokenvec[left].val, 0, sf.tokenvec[left].len);
-                if (cstrcasecmp("LIKE", val, sf.tokenvec[left].len) == 0 ||
-                    cstrcasecmp("NOT LIKE", val, sf.tokenvec[left].len) == 0) {
-                    if (sf.tokenvec[left + 1].type == TYPE_LEFTPARENS) {
-                        sf.tokenvec[left].type = TYPE_FUNCTION;
-                    }
+                continue;
+            } else if (sf.tokenvec[left].type == TYPE_OPERATOR &&
+                       (st_is_word(sf.tokenvec[left], "LIKE") ||
+                        st_is_word(sf.tokenvec[left], "NOT LIKE"))) {
+                // SELECT LIKE(... is a function, but <operand> LIKE (... is an operator
+                if (sf.tokenvec[left + 1].type == TYPE_LEFTPARENS &&
+                    !(left > 0 &&
+                      (sf.tokenvec[left - 1].type == TYPE_NUMBER ||
+                       sf.tokenvec[left - 1].type == TYPE_STRING ||
+                       sf.tokenvec[left - 1].type == TYPE_BAREWORD ||
+                       sf.tokenvec[left - 1].type == TYPE_VARIABLE ||
+                       sf.tokenvec[left - 1].type == TYPE_RIGHTPARENS))) {
+                    sf.tokenvec[left].type = TYPE_FUNCTION;
                 }
             } else if (sf.tokenvec[left].type == TYPE_SQLTYPE &&
                        (sf.tokenvec[left + 1].type == TYPE_BAREWORD ||
@@ -731,8 +763,7 @@ public class LibInjectionSQLi {
                 continue;
             } else if (sf.tokenvec[left].type == TYPE_COLLATE &&
                        sf.tokenvec[left + 1].type == TYPE_BAREWORD) {
-                String val = new String(sf.tokenvec[left + 1].val, 0, sf.tokenvec[left + 1].len);
-                if (val.indexOf('_') != -1) {
+                if (cstring(sf.tokenvec[left + 1].val).indexOf('_') != -1) {
                     sf.tokenvec[left + 1].type = TYPE_SQLTYPE;
                     left = 0;
                 }
@@ -942,7 +973,7 @@ public class LibInjectionSQLi {
         while (sf.pos < sf.slen) {
             char ch = sf.s.charAt(sf.pos);
 
-            if (char_is_white(ch)) {
+            if (is_parse_white(ch)) {
                 sf.pos = sf.pos + 1;
                 continue;
             }
@@ -1378,7 +1409,8 @@ public class LibInjectionSQLi {
         }
 
         char ch = cs.charAt(pos + 2);
-        if (ch < 33) {
+        // char is signed in the C version, so it includes non-ASCII chars
+        if (ch < 33 || ch > 127) {
             return parse_word(sf);
         }
 
@@ -1609,10 +1641,16 @@ public class LibInjectionSQLi {
         return pos;
     }
 
+    private static final String WORD_DELIMITERS = " []{}()<>:\\?=@!#~+-*/&|^%(),'\t\n\u000B\f\r\"\u00A0\u0000;";
+
     private static int parse_word(SqliState sf) {
         String cs = sf.s;
         int pos = sf.pos;
-        int wlen = strlencspn(cs, pos, sf.slen - pos, " []{}()<>:\\?=@!#~+-*/&|^%(),'\t\n\u000B\f\r\"\u00A0\u0000;");
+        int len = sf.slen - pos;
+
+        // the loop below only needs the size of a token, the end of a longer word
+        // is looked for after it
+        int wlen = strlencspn(cs, pos, Math.min(len, LIBINJECTION_SQLI_TOKEN_SIZE), WORD_DELIMITERS);
 
         st_assign(sf.current, TYPE_BAREWORD, pos, wlen, cs.substring(pos, pos + wlen));
 
@@ -1629,7 +1667,9 @@ public class LibInjectionSQLi {
             }
         }
 
-        if (wlen < LIBINJECTION_SQLI_TOKEN_SIZE) {
+        if (wlen == LIBINJECTION_SQLI_TOKEN_SIZE) {
+            wlen += strlencspn(cs, pos + wlen, len - wlen, WORD_DELIMITERS);
+        } else {
             String tokenVal = new String(sf.current.val, 0, wlen);
             char ch = libinjection_sqli_lookup_word(sf, LOOKUP_WORD, tokenVal, wlen);
             if (ch == CHAR_NULL) {
@@ -1666,6 +1706,10 @@ public class LibInjectionSQLi {
         st.len = 1;
         st.val[0] = value;
         st.val[1] = CHAR_NULL;
+    }
+
+    private static boolean st_is_word(SqliToken st, String word) {
+        return cstrcasecmp(word, new String(st.val, 0, st.len), st.len) == 0;
     }
 
     private static boolean st_is_unary_op(SqliToken st) {

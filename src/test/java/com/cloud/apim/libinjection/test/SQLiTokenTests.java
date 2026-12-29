@@ -6,10 +6,8 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 import org.junit.runners.Parameterized.Parameters;
 
-import java.io.*;
-import java.nio.file.*;
-import java.util.*;
-import java.util.stream.Collectors;
+import java.io.IOException;
+import java.util.Collection;
 
 import static org.junit.Assert.*;
 
@@ -28,32 +26,7 @@ public class SQLiTokenTests {
 
     @Parameters(name = "{0}")
     public static Collection<Object[]> data() throws IOException {
-        List<Object[]> testCases = new ArrayList<>();
-
-        Path testsDir = findTestsDir();
-        if (testsDir == null) {
-            System.err.println("Warning: test-data directory not found, skipping SQLi token tests");
-            return testCases;
-        }
-
-        List<Path> tokenFiles = Files.list(testsDir)
-            .filter(p -> {
-                String name = p.getFileName().toString();
-                return name.contains("-tokens-") && !name.contains("-tokens_mysql-");
-            })
-            .sorted()
-            .collect(Collectors.toList());
-
-        for (Path file : tokenFiles) {
-            Map<String, String> data = readTestData(file);
-            testCases.add(new Object[]{
-                file.getFileName().toString(),
-                data.get("--INPUT--"),
-                data.get("--EXPECTED--")
-            });
-        }
-
-        return testCases;
+        return Fixtures.load("-tokens-");
     }
 
     @Test
@@ -99,7 +72,7 @@ public class SQLiTokenTests {
                 out.append(new String(t.val, 0, t.len));
         }
 
-        return out.toString().trim();
+        return out.toString();
     }
 
     private String printTokenString(SqliToken t) {
@@ -112,45 +85,5 @@ public class SQLiTokenTests {
             out.append(t.str_close);
         }
         return out.toString();
-    }
-
-    private static Path findTestsDir() {
-        String[] possiblePaths = {
-            "test-data/libinjection-go/tests",
-            "../test-data/libinjection-go/tests",
-            "libinjection-jvm/test-data/libinjection-go/tests"
-        };
-
-        for (String path : possiblePaths) {
-            Path p = Paths.get(path);
-            if (Files.exists(p)) {
-                return p;
-            }
-        }
-        return null;
-    }
-
-    private static Map<String, String> readTestData(Path file) throws IOException {
-        Map<String, String> data = new HashMap<>();
-        String state = "";
-
-        try (BufferedReader reader = Files.newBufferedReader(file)) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                String trimmed = line.trim();
-                if (trimmed.equals("--TEST--") || trimmed.equals("--INPUT--") || trimmed.equals("--EXPECTED--")) {
-                    state = trimmed;
-                } else {
-                    String current = data.getOrDefault(state, "");
-                    if (!current.isEmpty()) {
-                        current += "\n";
-                    }
-                    data.put(state, current + trimmed);
-                }
-            }
-        }
-
-        data.replaceAll((k, v) -> v != null ? v.trim() : "");
-        return data;
     }
 }

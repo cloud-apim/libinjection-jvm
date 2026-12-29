@@ -1,5 +1,6 @@
 package com.cloud.apim.libinjection;
 
+import com.cloud.apim.libinjection.impl.LibInjectionSQLi;
 import com.cloud.apim.libinjection.impl.LibInjectionXSS;
 
 /**
@@ -27,10 +28,22 @@ public class LibInjection {
      * </p>
      * 
      * @param input the string to analyze for SQL injection patterns
-     * @return {@code true} if SQL injection is detected, {@code false} otherwise
+     * @return {@code true} if SQL injection is detected or if the parser failed,
+     *         {@code false} otherwise. See {@link #sqli(String)} to tell them apart
      */
     public static boolean isSQLi(String input) {
-        return com.cloud.apim.libinjection.impl.LibInjectionSQLi.libinjection_is_sqli(input);
+        return sqli(input).isSuspicious();
+    }
+
+    /**
+     * Detects SQL injection attempts in the provided input string, and reports
+     * parser errors separately.
+     *
+     * @param input the string to analyze for SQL injection patterns
+     * @return the detection result, {@link InjectionResult#FALSE} if input is {@code null}
+     */
+    public static InjectionResult sqli(String input) {
+        return LibInjectionSQLi.libinjection_is_sqli(input);
     }
 
     /**
@@ -42,12 +55,24 @@ public class LibInjection {
      * </p>
      * 
      * @param input the string to analyze for XSS patterns
-     * @return {@code true} if XSS is detected, {@code false} otherwise.
-     *         Returns {@code false} if input is {@code null}
+     * @return {@code true} if XSS is detected or if the parser failed, {@code false}
+     *         otherwise. Returns {@code false} if input is {@code null}.
+     *         See {@link #xss(String)} to tell them apart
      */
     public static boolean isXSS(String input) {
+        return xss(input).isSuspicious();
+    }
+
+    /**
+     * Detects Cross-Site Scripting (XSS) attempts in the provided input string,
+     * and reports parser errors separately.
+     *
+     * @param input the string to analyze for XSS patterns
+     * @return the detection result, {@link InjectionResult#FALSE} if input is {@code null}
+     */
+    public static InjectionResult xss(String input) {
         if (input == null) {
-            return false;
+            return InjectionResult.FALSE;
         }
         return LibInjectionXSS.libinjection_xss(input, input.length());
     }

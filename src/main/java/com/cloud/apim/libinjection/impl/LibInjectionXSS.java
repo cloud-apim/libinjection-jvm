@@ -1,5 +1,7 @@
 package com.cloud.apim.libinjection.impl;
 
+import com.cloud.apim.libinjection.InjectionResult;
+
 /**
  * XSS (Cross-Site Scripting) detection implementation.
  * <p>
@@ -554,6 +556,11 @@ public class LibInjectionXSS {
     };
 
     /**
+     * The parsing contexts to check, in order.
+     */
+    private static final Html5Flags[] CONTEXTS = Html5Flags.values();
+
+    /**
      * Result of HTML entity decoding operation.
      */
     private static class HtmlDecodeResult {
@@ -567,50 +574,81 @@ public class LibInjectionXSS {
     }
 
     /**
+     * Named entities decoded by html_decode_char_at: the only ones that produce
+     * characters browsers strip from URLs (WHATWG URL parsing), so leaving them
+     * encoded would let "ja&amp;Tab;vascript:" bypass is_black_url. They are matched
+     * case-sensitively and only with the trailing ';', as in the WHATWG entity table.
+     */
+    private static final String[] STRIPPED_ENTITIES = new String[] { "&Tab;", "&NewLine;" };
+    private static final int[] STRIPPED_ENTITIES_VALUES = new int[] { 9, 10 };
+
+    /**
+     * Decodes an hexadecimal digit.
+     *
+     * @param ch the character to decode
+     * @return the value of the digit, or 256 if the character is not one
+     */
+    private static int hex_decode(char ch) {
+        return ch < gsHexDecodeMap.length ? gsHexDecodeMap[ch] : 256;
+    }
+
+    /**
      * Decodes an HTML entity at the specified position.
      * <p>
-     * Handles numeric character references like &amp;#65; or &amp;#x41;
+     * Handles numeric character references like &amp;#65; or &amp;#x41;. Named
+     * entities are not decoded, except the ones in STRIPPED_ENTITIES.
      * </p>
      *
      * @param src the source string
-     * @param len the length to consider
+     * @param len the number of characters to consider from the offset
      * @param offset the offset to start decoding
      * @return the decoded result with value and consumed characters
      */
     private static HtmlDecodeResult html_decode_char_at(String src, int len, int offset) {
-        int val = 0;
+        int val;
         int i;
         int ch;
 
-        if (len == 0 || src == null || offset >= src.length()) {
+        if (src == null) {
             return new HtmlDecodeResult(-1, 0);
         }
 
-        if (src.charAt(offset) != '&' || len < 2) {
-            return new HtmlDecodeResult((int) src.charAt(offset), 1);
+        len = Math.min(len, src.length() - offset);
+        if (len <= 0) {
+            return new HtmlDecodeResult(-1, 0);
         }
 
-        if (offset + 1 >= src.length() || src.charAt(offset + 1) != '#') {
+        if (src.charAt(offset) != '&' || len < 3) {
+            return new HtmlDecodeResult(src.charAt(offset), 1);
+        }
+
+        boolean hex = src.charAt(offset + 2) == 'x' || src.charAt(offset + 2) == 'X';
+        if (hex && len < 4) {
+            return new HtmlDecodeResult(src.charAt(offset), 1);
+        }
+
+        if (src.charAt(offset + 1) != '#') {
+            for (i = 0; i < STRIPPED_ENTITIES.length; i++) {
+                String name = STRIPPED_ENTITIES[i];
+                if (len >= name.length() && src.startsWith(name, offset)) {
+                    return new HtmlDecodeResult(STRIPPED_ENTITIES_VALUES[i], name.length());
+                }
+            }
             return new HtmlDecodeResult('&', 1);
         }
 
-        if (offset + 2 < src.length() && (src.charAt(offset + 2) == 'x' || src.charAt(offset + 2) == 'X')) {
-            if (offset + 3 >= src.length()) {
-                return new HtmlDecodeResult('&', 1);
-            }
-            ch = (int) src.charAt(offset + 3);
-            ch = gsHexDecodeMap[ch];
+        if (hex) {
+            ch = hex_decode(src.charAt(offset + 3));
             if (ch == 256) {
                 return new HtmlDecodeResult('&', 1);
             }
             val = ch;
             i = 4;
-            while (offset + i < len && offset + i < src.length()) {
-                ch = (int) src.charAt(offset + i);
-                if (ch == ';') {
+            while (i < len) {
+                if (src.charAt(offset + i) == ';') {
                     return new HtmlDecodeResult(val, i + 1);
                 }
-                ch = gsHexDecodeMap[ch];
+                ch = hex_decode(src.charAt(offset + i));
                 if (ch == 256) {
                     return new HtmlDecodeResult(val, i);
                 }
@@ -623,17 +661,14 @@ public class LibInjectionXSS {
             return new HtmlDecodeResult(val, i);
         } else {
             i = 2;
-            if (offset + i >= src.length()) {
-                return new HtmlDecodeResult('&', 1);
-            }
-            ch = (int) src.charAt(offset + i);
+            ch = src.charAt(offset + i);
             if (ch < '0' || ch > '9') {
                 return new HtmlDecodeResult('&', 1);
             }
             val = ch - '0';
             i += 1;
-            while (offset + i < len && offset + i < src.length()) {
-                ch = (int) src.charAt(offset + i);
+            while (i < len) {
+                ch = src.charAt(offset + i);
                 if (ch == ';') {
                     return new HtmlDecodeResult(val, i + 1);
                 }
@@ -726,7 +761,9 @@ public class LibInjectionXSS {
     /**
      * Checks if string b starts with string a, considering HTML encoding.
      * <p>
-     * This method decodes HTML entities in b while comparing.
+     * This method decodes HTML entities in b while comparing, and ignores any
+     * embedded nulls, TAB, LF and CR, since browsers strip TAB, LF and CR
+     * anywhere in a URL.
      * </p>
      *
      * @param a the prefix to check for
@@ -763,12 +800,14 @@ public class LibInjectionXSS {
             }
             first = false;
 
-            if (cb == 0) {
+            if (cb == 0 || cb == 9 || cb == 10 || cb == 13) {
+                // ignore nulls; browsers strip TAB, LF and CR anywhere in a URL
                 continue;
             }
 
-            if (cb == 10) {
-                continue;
+            if (cb > 255) {
+                // no ASCII letter; do not let the cast below truncate it into one
+                return false;
             }
 
             if (cb >= 'a' && cb <= 'z') {
@@ -930,23 +969,24 @@ public class LibInjectionXSS {
      * @param s the input string to analyze
      * @param len the length of the input
      * @param flags the HTML5 parsing context flags
-     * @return true if XSS is detected, false otherwise
+     * @return the detection result, {@link InjectionResult#ERROR} if the parser failed
      */
-    public static boolean libinjection_is_xss(String s, int len, Html5Flags flags) {
+    public static InjectionResult libinjection_is_xss(String s, int len, Html5Flags flags) {
         H5State h5 = new H5State();
         AttributeType attr = AttributeType.TYPE_NONE;
+        InjectionResult parser_result;
 
         LibInjectionHTML5.libinjection_h5_init(h5, s, len, flags);
-        while (LibInjectionHTML5.libinjection_h5_next(h5) != 0) {
+        while ((parser_result = LibInjectionHTML5.libinjection_h5_next(h5)) == InjectionResult.TRUE) {
             if (h5.token_type != Html5Type.ATTR_VALUE) {
                 attr = AttributeType.TYPE_NONE;
             }
 
             if (h5.token_type == Html5Type.DOCTYPE) {
-                return true;
+                return InjectionResult.TRUE;
             } else if (h5.token_type == Html5Type.TAG_NAME_OPEN) {
                 if (is_black_tag(h5.getTokenString(), h5.token_len)) {
-                    return true;
+                    return InjectionResult.TRUE;
                 }
             } else if (h5.token_type == Html5Type.ATTR_NAME) {
                 attr = is_black_attr(h5.getTokenString(), h5.token_len);
@@ -955,24 +995,24 @@ public class LibInjectionXSS {
                     case TYPE_NONE:
                         break;
                     case TYPE_BLACK:
-                        return true;
+                        return InjectionResult.TRUE;
                     case TYPE_ATTR_URL:
                         if (is_black_url(h5.getTokenString(), h5.token_len)) {
-                            return true;
+                            return InjectionResult.TRUE;
                         }
                         break;
                     case TYPE_STYLE:
-                        return true;
+                        return InjectionResult.TRUE;
                     case TYPE_ATTR_INDIRECT:
                         if (is_black_attr(h5.getTokenString(), h5.token_len) != AttributeType.TYPE_NONE) {
-                            return true;
+                            return InjectionResult.TRUE;
                         }
                         break;
                 }
                 attr = AttributeType.TYPE_NONE;
             } else if (h5.token_type == Html5Type.TAG_COMMENT) {
                 if (h5.tokenIndexOf('`') != -1) {
-                    return true;
+                    return InjectionResult.TRUE;
                 }
 
                 if (h5.token_len > 3) {
@@ -982,27 +1022,27 @@ public class LibInjectionXSS {
                     if (c0 == '[' &&
                         (c1 == 'i' || c1 == 'I') &&
                         (c2 == 'f' || c2 == 'F')) {
-                        return true;
+                        return InjectionResult.TRUE;
                     }
                     if ((c0 == 'x' || c0 == 'X') &&
                         (c1 == 'm' || c1 == 'M') &&
                         (c2 == 'l' || c2 == 'L')) {
-                        return true;
+                        return InjectionResult.TRUE;
                     }
                 }
 
                 if (h5.token_len > 5) {
                     if (cstrcasecmp_with_null("IMPORT", h5.getTokenString(), 6) == 0) {
-                        return true;
+                        return InjectionResult.TRUE;
                     }
 
                     if (cstrcasecmp_with_null("ENTITY", h5.getTokenString(), 6) == 0) {
-                        return true;
+                        return InjectionResult.TRUE;
                     }
                 }
             }
         }
-        return false;
+        return parser_result;
     }
 
     /**
@@ -1015,25 +1055,15 @@ public class LibInjectionXSS {
      *
      * @param s the input string to analyze
      * @param len the length of the input
-     * @return true if XSS is detected in any context, false otherwise
+     * @return the detection result, {@link InjectionResult#ERROR} if the parser failed
      */
-    public static boolean libinjection_xss(String s, int len) {
-        if (libinjection_is_xss(s, len, Html5Flags.DATA_STATE)) {
-            return true;
+    public static InjectionResult libinjection_xss(String s, int len) {
+        for (Html5Flags flags : CONTEXTS) {
+            InjectionResult result = libinjection_is_xss(s, len, flags);
+            if (result != InjectionResult.FALSE) {
+                return result;
+            }
         }
-        if (libinjection_is_xss(s, len, Html5Flags.VALUE_NO_QUOTE)) {
-            return true;
-        }
-        if (libinjection_is_xss(s, len, Html5Flags.VALUE_SINGLE_QUOTE)) {
-            return true;
-        }
-        if (libinjection_is_xss(s, len, Html5Flags.VALUE_DOUBLE_QUOTE)) {
-            return true;
-        }
-        if (libinjection_is_xss(s, len, Html5Flags.VALUE_BACK_QUOTE)) {
-            return true;
-        }
-
-        return false;
+        return InjectionResult.FALSE;
     }
 }

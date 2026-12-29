@@ -1,6 +1,6 @@
 package com.cloud.apim.libinjection.impl;
 
-import java.util.function.Function;
+import com.cloud.apim.libinjection.InjectionResult;
 
 /**
  * HTML5 parser implementation for XSS detection.
@@ -17,6 +17,8 @@ import java.util.function.Function;
  */
 public class LibInjectionHTML5 {
     
+    private static final int RESULT_ERROR = InjectionResult.ERROR.code();
+
     private static final int CHAR_EOF = -1;
     private static final int CHAR_NULL = 0;
     private static final int CHAR_BANG = 33;
@@ -80,20 +82,32 @@ public class LibInjectionHTML5 {
      * </p>
      * 
      * @param hs the HTML5 state object
-     * @return 1 if a token was successfully extracted, 0 if end of input reached
+     * @return {@link InjectionResult#TRUE} if a token was successfully extracted,
+     *         {@link InjectionResult#FALSE} if end of input reached,
+     *         {@link InjectionResult#ERROR} if the parser is in an invalid state
      */
-    public static int libinjection_h5_next(H5State hs) {
-        return hs.state.apply(hs);
+    public static InjectionResult libinjection_h5_next(H5State hs) {
+        if (hs == null || hs.state == null) {
+            return InjectionResult.ERROR;
+        }
+        int result = hs.state.apply(hs);
+        if (result == RESULT_ERROR) {
+            return InjectionResult.ERROR;
+        }
+        return InjectionResult.of(result != 0);
     }
 
     /**
      * Checks if a character is whitespace according to HTML5 specification.
+     * <p>
+     * The null character is included, like in the C version.
+     * </p>
      * 
      * @param ch the character to check
      * @return true if the character is whitespace, false otherwise
      */
     private static boolean h5_is_white(char ch) {
-        return ch == ' ' || ch == '\t' || ch == '\n' || ch == 0x0B || ch == '\f' || ch == '\r';
+        return ch == ' ' || ch == '\t' || ch == '\n' || ch == 0x0B || ch == '\f' || ch == '\r' || ch == CHAR_NULL;
     }
 
     /**
@@ -137,9 +151,12 @@ public class LibInjectionHTML5 {
      * Data state handler - processes plain text content.
      * 
      * @param hs the HTML5 state object
-     * @return 1 if a token was extracted, 0 otherwise
+     * @return 1 if a token was extracted, 0 otherwise, -1 if the state is invalid
      */
     private static int h5_state_data(H5State hs) {
+        if (hs.len < hs.pos) {
+            return RESULT_ERROR;
+        }
         int idx = hs.s.indexOf(CHAR_LT, hs.pos);
         if (idx == -1) {
             hs.token_start_pos = hs.pos;

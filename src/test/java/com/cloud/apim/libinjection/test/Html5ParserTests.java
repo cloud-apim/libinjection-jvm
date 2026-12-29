@@ -1,15 +1,14 @@
 package com.cloud.apim.libinjection.test;
 
+import com.cloud.apim.libinjection.InjectionResult;
 import com.cloud.apim.libinjection.impl.*;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 import org.junit.runners.Parameterized.Parameters;
 
-import java.io.*;
-import java.nio.file.*;
-import java.util.*;
-import java.util.stream.Collectors;
+import java.io.IOException;
+import java.util.Collection;
 
 import static org.junit.Assert.*;
 
@@ -28,45 +27,7 @@ public class Html5ParserTests {
 
     @Parameters(name = "{0}")
     public static Collection<Object[]> data() throws IOException {
-        List<Object[]> testCases = new ArrayList<>();
-
-        // Try multiple paths to find the test data
-        Path testsDir = null;
-        String[] possiblePaths = {
-            "test-data/libinjection-go/tests",
-            "../test-data/libinjection-go/tests",
-            "libinjection-jvm/test-data/libinjection-go/tests"
-        };
-
-        for (String path : possiblePaths) {
-            Path p = Paths.get(path);
-            if (Files.exists(p)) {
-                testsDir = p;
-                break;
-            }
-        }
-
-        if (testsDir == null) {
-            System.err.println("Warning: test-data directory not found, skipping HTML5 parser tests");
-            System.err.println("Working directory: " + Paths.get(".").toAbsolutePath());
-            return testCases;
-        }
-
-        List<Path> html5Files = Files.list(testsDir)
-            .filter(p -> p.getFileName().toString().contains("-html5-"))
-            .sorted()
-            .collect(Collectors.toList());
-
-        for (Path file : html5Files) {
-            Map<String, String> data = readTestData(file);
-            testCases.add(new Object[]{
-                file.getFileName().toString(),
-                data.get("--INPUT--"),
-                data.get("--EXPECTED--")
-            });
-        }
-
-        return testCases;
+        return Fixtures.load("-html5-");
     }
 
     @Test
@@ -84,7 +45,7 @@ public class Html5ParserTests {
         LibInjectionHTML5.libinjection_h5_init(h5, input, input.length(), Html5Flags.DATA_STATE);
 
         StringBuilder result = new StringBuilder();
-        while (LibInjectionHTML5.libinjection_h5_next(h5) != 0) {
+        while (LibInjectionHTML5.libinjection_h5_next(h5) == InjectionResult.TRUE) {
             if (result.length() > 0) {
                 result.append("\n");
             }
@@ -112,31 +73,5 @@ public class Html5ParserTests {
             case DOCTYPE: return "DOCTYPE";
             default: return "";
         }
-    }
-
-    private static Map<String, String> readTestData(Path file) throws IOException {
-        Map<String, String> data = new HashMap<>();
-        String state = "";
-
-        try (BufferedReader reader = Files.newBufferedReader(file)) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                String trimmed = line.trim();
-                if (trimmed.equals("--TEST--") || trimmed.equals("--INPUT--") || trimmed.equals("--EXPECTED--")) {
-                    state = trimmed;
-                } else {
-                    String current = data.getOrDefault(state, "");
-                    if (!current.isEmpty()) {
-                        current += "\n";
-                    }
-                    data.put(state, current + trimmed);
-                }
-            }
-        }
-
-        // Trim whitespace from all values
-        data.replaceAll((k, v) -> v != null ? v.trim() : "");
-
-        return data;
     }
 }
