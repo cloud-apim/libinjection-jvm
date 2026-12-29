@@ -24,14 +24,14 @@ This is a faithful port of the C implementation to Java, maintaining the same de
 <dependency>
     <groupId>com.cloud-apim</groupId>
     <artifactId>libinjection-jvm</artifactId>
-    <version>1.2.0</version>
+    <version>1.3.0</version>
 </dependency>
 ```
 
 ### Gradle
 
 ```gradle
-implementation 'com.cloud-apim:libinjection-jvm:1.2.0'
+implementation 'com.cloud-apim:libinjection-jvm:1.3.0'
 ```
 
 ## Usage
